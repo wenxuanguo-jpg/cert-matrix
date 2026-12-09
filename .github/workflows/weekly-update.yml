@@ -1,0 +1,67 @@
+name: Weekly certification matrix update
+
+on:
+  schedule:
+    # 每周五 09:00 北京时间 = 01:00 UTC
+    - cron: "0 1 * * 5"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: weekly-cert-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install parsers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils
+          pip install openpyxl
+
+      - name: Fetch six-country registers and update matrix
+        run: python3 scripts/weekly_update.py
+
+      - name: Commit matrix if changed
+        id: commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.html web/matrix.json web/重点友商型号_六国并网登记矩阵.html data/state.json
+          if git diff --cached --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No matrix changes"
+          else
+            git commit -m "Weekly update of six-country grid registration matrix"
+            git push
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish only the matrix page
+        run: |
+          mkdir -p _site
+          cp index.html _site/index.html
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+      - id: deployment
+        uses: actions/deploy-pages@v4
