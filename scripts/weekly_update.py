@@ -1054,9 +1054,28 @@ def main():
 
     run_date = today()
     weekly = matrix.get("weekly") or []
-    # replace same-day row if rerun
-    weekly = [w for w in weekly if not (w and w[0] == run_date and w[1] != "基线")]
-    weekly.append([run_date, brand_cell, focus_cell])
+    same_day = [w for w in weekly if w and w[0] == run_date and w[1] != "基线"]
+    no_change = brand_cell == "本周无变化" and focus_cell == "本周无变化"
+    if no_change and same_day and any(w[1] != "本周无变化" or w[2] != "本周无变化" for w in same_day):
+        # 同一天已经记下变化时，重跑若没有新变化，不覆盖那一行。
+        pass
+    elif same_day and not no_change:
+        prev = same_day[-1]
+        def merge(a, b):
+            if a == b:
+                return a
+            if a in ("无", "本周无变化"):
+                return b
+            if b in ("无", "本周无变化"):
+                return a
+            if b in a:
+                return a
+            return a + "；" + b
+        weekly = [w for w in weekly if not (w and w[0] == run_date and w[1] != "基线")]
+        weekly.append([run_date, merge(prev[1], brand_cell), merge(prev[2], focus_cell)])
+    else:
+        weekly = [w for w in weekly if not (w and w[0] == run_date and w[1] != "基线")]
+        weekly.append([run_date, brand_cell, focus_cell])
     matrix["weekly"] = weekly
 
     nl_date = (sources.get("荷兰") or {}).get("source_date")

@@ -27,6 +27,41 @@ rows_html = "\n".join(
     for r in data["matrix"]
 )
 heads = "".join(f"<th>{html.escape(h).replace(chr(10), '<br>')}</th>" for h in data["headers"])
+def split_bits(text):
+    text = (text or "").strip()
+    if not text or text in ("无", "本周无变化"):
+        return []
+    return [b.strip() for b in text.split("；") if b.strip() and b.strip() not in ("无", "本周无变化")]
+
+def latest_change_row(rows):
+    for w in reversed(rows or []):
+        if w and len(w) >= 3 and w[1] != "基线":
+            return w
+    return None
+
+latest = latest_change_row(data.get("weekly"))
+if latest is None:
+    change_class = "changes quiet"
+    change_html = '<div class="changes quiet"><div class="changes-title">本周变化</div><p>还没有后续更新。</p></div>'
+else:
+    brand_bits = split_bits(latest[1])
+    focus_bits = split_bits(latest[2])
+    quiet = not brand_bits and not focus_bits
+    change_class = "changes quiet" if quiet else "changes"
+    parts = [f'<div class="{change_class}">',
+             f'<div class="changes-title">本周变化<span>{html.escape(latest[0])}</span></div>']
+    if quiet:
+        parts.append("<p>本周无变化</p>")
+    else:
+        parts.append("<ul>")
+        for b in brand_bits:
+            parts.append(f"<li><b>品牌新机器</b>{html.escape(b)}</li>")
+        for b in focus_bits:
+            parts.append(f"<li><b>重点型号</b>{html.escape(b)}</li>")
+        parts.append("</ul>")
+    parts.append("</div>")
+    change_html = "".join(parts)
+
 weekly = "\n".join("<tr>" + "".join(f"<td>{html.escape(x)}</td>" for x in w) + "</tr>" for w in data["weekly"])
 rules = "\n".join(f"<li>{html.escape(x)}</li>" for x in data["rules"])
 notes = "\n".join(f"<li><b>{html.escape(a)}</b>{html.escape(b)}</li>" for a, b in data["notes"])
@@ -58,11 +93,18 @@ page = f"""<!DOCTYPE html>
   span.date {{ color: #57606a; }}
   span.mods {{ font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px; }}
   td.pending span.date {{ color: #57606a; }}
+  .changes {{ border: 1px solid #d4a72c; background: #fff8c5; border-radius: 8px; padding: 12px 16px; margin: 8px 0 22px; }}
+  .changes.quiet {{ border-color: #d0d7de; background: #f6f8fa; }}
+  .changes-title {{ font-size: 16px; font-weight: 700; margin-bottom: 6px; }}
+  .changes-title span {{ font-weight: 500; color: #57606a; font-size: 13px; margin-left: 8px; }}
+  .changes ul {{ margin: 0; }}
+  .changes p {{ margin: 0; font-size: 14px; }}
 </style>
 </head>
 <body>
 <h1>重点友商型号 × 六国并网登记矩阵</h1>
 <div class="sub">{html.escape(data["subtitle"])}</div>
+{change_html}
 <h2>重点型号矩阵</h2>
 <table><thead><tr>{heads}</tr></thead><tbody>
 {rows_html}
