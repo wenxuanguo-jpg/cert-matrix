@@ -10,6 +10,7 @@
   - 某个国家下载或解析失败时，不用旧文件冒充新名单；该国矩阵格子保持上次内容，并在每周记录里写明。
   - 重点型号格子只有在匹配到的型号、认证、日期或状态变化时才改写。没变就保留原来的精简措辞。
   - 品牌新机器只看 Anker、Marstek、EcoFlow。同一型号只是多了功率档或子型号时，单独标明，不算新机器。
+  - matrix.json 的 week_notes 是人工说明。每周抓取不改、不删，生成页面时放在「本周变化」下面。
 """
 import argparse
 import csv
@@ -996,6 +997,8 @@ def main():
         return
 
     matrix = json.loads(MATRIX_PATH.read_text(encoding="utf-8"))
+    # 人工说明写在 week_notes。后面只改登记和每周记录，保存前把这段原样放回去。
+    week_notes = matrix.get("week_notes")
     update_subtitle(matrix)
 
     focus_changes = []
@@ -1081,6 +1084,9 @@ def main():
     nl_date = (sources.get("荷兰") or {}).get("source_date")
     if nl_date and "荷兰" not in failed:
         update_nl_note(matrix, nl_date)
+
+    if week_notes is not None:
+        matrix["week_notes"] = week_notes
 
     save_json(MATRIX_PATH, matrix)
     rebuild_html()

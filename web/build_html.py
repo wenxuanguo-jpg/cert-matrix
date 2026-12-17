@@ -62,6 +62,24 @@ else:
     parts.append("</div>")
     change_html = "".join(parts)
 
+def render_week_notes(notes):
+    # 人工说明。每周抓取会重写「本周变化」，但不会删 matrix.json 里的 week_notes。
+    blocks = []
+    for note in notes or []:
+        if not isinstance(note, dict):
+            continue
+        paragraphs = [str(p).strip() for p in (note.get("paragraphs") or []) if str(p).strip()]
+        if not paragraphs:
+            continue
+        title = html.escape(note.get("title") or "本周说明")
+        date = html.escape(note.get("date") or "")
+        date_html = f"<span>{date}</span>" if date else ""
+        body = "".join(f"<p>{html.escape(p)}</p>" for p in paragraphs)
+        blocks.append(f'<div class="changes"><div class="changes-title">{title}{date_html}</div>{body}</div>')
+    return "".join(blocks)
+
+week_notes_html = render_week_notes(data.get("week_notes"))
+
 weekly = "\n".join("<tr>" + "".join(f"<td>{html.escape(x)}</td>" for x in w) + "</tr>" for w in data["weekly"])
 rules = "\n".join(f"<li>{html.escape(x)}</li>" for x in data["rules"])
 notes = "\n".join(f"<li><b>{html.escape(a)}</b>{html.escape(b)}</li>" for a, b in data["notes"])
@@ -98,13 +116,15 @@ page = f"""<!DOCTYPE html>
   .changes-title {{ font-size: 16px; font-weight: 700; margin-bottom: 6px; }}
   .changes-title span {{ font-weight: 500; color: #57606a; font-size: 13px; margin-left: 8px; }}
   .changes ul {{ margin: 0; }}
-  .changes p {{ margin: 0; font-size: 14px; }}
+  .changes p {{ margin: 0; font-size: 14px; line-height: 1.7; }}
+  .changes p + p {{ margin-top: 8px; }}
 </style>
 </head>
 <body>
 <h1>重点友商型号 × 六国并网登记矩阵</h1>
 <div class="sub">{html.escape(data["subtitle"])}</div>
 {change_html}
+{week_notes_html}
 <h2>重点型号矩阵</h2>
 <table><thead><tr>{heads}</tr></thead><tbody>
 {rows_html}
