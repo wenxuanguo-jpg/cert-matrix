@@ -2,8 +2,8 @@ name: Weekly certification matrix update
 
 on:
   schedule:
-    # 每周五 09:00 北京时间 = 01:00 UTC
-    - cron: "0 1 * * 5"
+    # 每周四 09:00 北京时间 = 01:00 UTC
+    - cron: "0 1 * * 4"
   workflow_dispatch:
 
 permissions:
