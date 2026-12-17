@@ -19,8 +19,8 @@
    "detail": "WiPWC 1.2 2026-12-15；WiPWC 1.3 2026-12-15"
   },
   "英国": {
-   "ok": false,
-   "detail": "HTTP Error 403: Forbidden"
+   "ok": true,
+   "detail": "ENA 10022 条"
   },
   "荷兰": {
    "ok": true,
@@ -9764,6 +9764,160 @@
    "institution": "ENA Connect Direct",
    "list_name": "",
    "power": "3.5"
+  },
+  {
+   "country": "英国",
+   "brand": "Anker",
+   "model": "A17E22Z1-35",
+   "cert": "G98、G99",
+   "date": "2026-12-15",
+   "status": "Compliant",
+   "institution": "ENA Connect Direct",
+   "list_name": "",
+   "power": "3.5"
+  },
+  {
+   "country": "英国",
+   "brand": "Anker",
+   "model": "A17E22Z1-35-1",
+   "cert": "G98、G99",
+   "date": "2026-12-15",
+   "status": "Compliant",
+   "institution": "ENA Connect Direct",
+   "list_name": "",
+   "power": "3.5"
+  },
+  {
+   "country": "英国",
+   "brand": "Anker",
+   "model": "A17E22Z1-35-2",
+   "cert": "G98、G99",
+   "date": "2026-12-15",
+   "status": "Compliant",
+   "institution": "ENA Connect Direct",
+   "list_name": "",
+   "power": "3.5"
+  },
+  {
+   "country": "英国",
+   "brand": "Anker",
+   "model": "A17E22Z1-35-3",
+   "cert": "G98、G99",
+   "date": "2026-12-15",
+   "status": "Compliant",
+   "institution": "ENA Connect Direct",
+   "list_name": "",
+   "power": "3.5"
+  },
+  {
+   "country": "英国",
+   "brand": "Anker",
+   "model": "A17E22Z1-35-4",
+   "cert": "G98、G99",
+   "date": "2026-12-15",
+   "status": "Compliant",
+   "institution": "ENA Connect Direct",
+   "list_name": "",
+   "power": "3.5"
+  },
+  {
+   "country": "英国",
+   "brand": "Anker",
+   "model": "A17E22Z1-35-5",
+   "cert": "G98、G99",
+   "date": "2026-12-15",
+   "status": "Compliant",
+   "institution": "ENA Connect Direct",
+   "list_name": "",
+   "power": "3.5"
+  },
+  {
+   "country": "英国",
+   "brand": "EcoFlow",
+   "model": "EF-ST5K-HD-UK-3000-2",
+   "cert": "ENA 登记",
+   "date": "2026-12-11",
+   "status": "Compliant",
+   "institution": "ENA Connect Direct",
+   "list_name": "",
+   "power": "3.0"
+  },
+  {
+   "country": "英国",
+   "brand": "EcoFlow",
+   "model": "EF-ST5K-HD-UK-2500-2",
+   "cert": "ENA 登记",
+   "date": "2026-12-11",
+   "status": "Compliant",
+   "institution": "ENA Connect Direct",
+   "list_name": "",
+   "power": "2.5"
+  },
+  {
+   "country": "英国",
+   "brand": "EcoFlow",
+   "model": "EF-ST5K-HD-UK-1500-2",
+   "cert": "ENA 登记",
+   "date": "2026-12-11",
+   "status": "Compliant",
+   "institution": "ENA Connect Direct",
+   "list_name": "",
+   "power": "1.5"
+  },
+  {
+   "country": "英国",
+   "brand": "EcoFlow",
+   "model": "EF-ST5K-HD-UK-800-2",
+   "cert": "ENA 登记",
+   "date": "2026-12-11",
+   "status": "Compliant",
+   "institution": "ENA Connect Direct",
+   "list_name": "",
+   "power": "0.8"
+  },
+  {
+   "country": "英国",
+   "brand": "EcoFlow",
+   "model": "EF-ST5K-AC-UK-3000-2",
+   "cert": "ENA 登记",
+   "date": "2026-12-11",
+   "status": "Compliant",
+   "institution": "ENA Connect Direct",
+   "list_name": "",
+   "power": "3.0"
+  },
+  {
+   "country": "英国",
+   "brand": "EcoFlow",
+   "model": "EF-ST5K-AC-UK-2500-2",
+   "cert": "ENA 登记",
+   "date": "2026-12-11",
+   "status": "Compliant",
+   "institution": "ENA Connect Direct",
+   "list_name": "",
+   "power": "2.5"
+  },
+  {
+   "country": "英国",
+   "brand": "EcoFlow",
+   "model": "EF-ST5K-AC-UK-1500-2",
+   "cert": "ENA 登记",
+   "date": "2026-12-11",
+   "status": "Compliant",
+   "institution": "ENA Connect Direct",
+   "list_name": "",
+   "power": "1.5"
+  },
+  {
+   "country": "英国",
+   "brand": "EcoFlow",
+   "model": "EF-ST5K-AC-UK-800-2",
+   "cert": "ENA 登记",
+   "date": "2026-12-11",
+   "status": "Compliant",
+   "institution": "ENA Connect Direct",
+   "list_name": "",
+   "power": "0.8"
   },
   {
    "country": "荷兰",
