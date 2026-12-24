@@ -2,8 +2,9 @@ name: Weekly certification matrix update
 
 on:
   schedule:
-    # 每周四 09:00 北京时间 = 01:00 UTC
-    - cron: "0 1 * * 4"
+    # 每周四 09:00 Asia/Shanghai。定时只由 GitHub Actions 触发，不依赖外部机器人。
+    - cron: "0 9 * * 4"
+      timezone: "Asia/Shanghai"
   workflow_dispatch:
 
 permissions:
