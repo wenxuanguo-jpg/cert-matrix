@@ -929,6 +929,8 @@ def parse_power_kw(value):
 def format_kw(num):
     if num is None:
         return ""
+    if num < 1 - 1e-9:
+        return f"{int(round(num * 1000))} W"
     if abs(num - round(num)) < 1e-9:
         return f"{int(round(num))} kW"
     text = f"{num:.3f}".rstrip("0").rstrip(".")
@@ -1083,6 +1085,13 @@ def join_cn(items):
         return ""
     if len(items) == 1:
         return items[0]
+    if len(items) == 2:
+        return items[0] + " 和 " + items[1]
+    return "、".join(items[:-1]) + " 和 " + items[-1]
+
+
+def join_list(items):
+    items = [x for x in items if x]
     return "、".join(items)
 
 
@@ -1157,6 +1166,43 @@ def describe_tier(base, tier, records, country):
     return "", False, False
 
 
+def tier_phrase(base, tier, records, country):
+    kw = power_label(base, records, country)
+    if kw:
+        return kw, True, kw.endswith(" W") or tier in ("8", "800")
+    if tier:
+        return f"-{tier} 档", True, tier in ("8", "800")
+    return "", False, False
+
+
+def family_power_labels(family, items, models, records, country):
+    bases = []
+    for model, tier, base in items:
+        token = base or model
+        if token not in bases:
+            bases.append(token)
+    bases = sorted(bases, key=lambda b: tier_sort_key(family_and_tier(b, models)[1]))
+    labels = []
+    saw_800 = False
+    saw_tiers = False
+    lone = ""
+    for base in bases:
+        _, tier, _ = family_and_tier(base, models)
+        text, is_tier, is_800 = tier_phrase(base, tier, records, country)
+        saw_tiers = saw_tiers or is_tier
+        saw_800 = saw_800 or is_800
+        if text:
+            if text not in labels:
+                labels.append(text)
+        else:
+            kw = power_label(base, records, country) or power_label(family, records, country)
+            if kw:
+                lone = kw
+                if kw.endswith(" W"):
+                    saw_800 = True
+    return labels, lone, saw_800, saw_tiers
+
+
 def describe_added_group(group, records):
     brand = group["brand"]
     country = group["country"]
@@ -1172,22 +1218,18 @@ def describe_added_group(group, records):
         if family not in family_order:
             family_order.append(family)
 
-    family_bits = []
-    pending_notes = []
-    exclude_notes = []
+    product_labels = []
+    product_tiers = {}
+    unknown_powers = []
+    unknown_codes = []
     saw_800 = False
     saw_tiers = False
+    confirmed_tokens = set()
 
     for family in family_order:
         items = grouped[family]
-        bases = []
-        tiers = []
         confirmed, pending, excluded = [], [], []
         for model, tier, base in items:
-            if base not in bases:
-                bases.append(base)
-            if tier and tier not in tiers:
-                tiers.append(tier)
             c, p, e = focus_identity(model)
             for name in c:
                 if name not in confirmed:
@@ -1198,129 +1240,114 @@ def describe_added_group(group, records):
             for name in e:
                 if name not in excluded:
                     excluded.append(name)
-        tiers = sorted(tiers, key=tier_sort_key)
-        bases_sorted = sorted(bases, key=lambda b: tier_sort_key(family_and_tier(b, models)[1]))
-        known_kw = []
-        unknown_tiers = []
-        lone_kw = ""
-        for base in bases_sorted:
-            _, tier, _ = family_and_tier(base, models)
-            label_tier, is_tier, is_800 = describe_tier(base, tier, records, country)
-            saw_tiers = saw_tiers or is_tier
-            saw_800 = saw_800 or is_800
-            kw = power_label(base, records, country)
-            if kw and tier:
-                if kw not in known_kw:
-                    known_kw.append(kw)
-            elif tier:
-                unknown_tiers.append(f"-{tier}")
-            elif kw:
-                lone_kw = kw
-                if kw.startswith("0.8"):
-                    saw_800 = True
-
-        tier_text = ""
-        if known_kw or unknown_tiers:
-            bits = []
-            if known_kw:
-                bits.append("、".join(k.replace(" kW", "") for k in known_kw) + " kW 档")
-            if unknown_tiers:
-                bits.append("、".join(unknown_tiers) + " 档")
-            tier_text = "、".join(bits)
-
-        ident = join_cn(confirmed)
-        if ident and tier_text:
-            family_bits.append(f"{family}（{ident} 的 {tier_text}）")
-        elif ident and lone_kw:
-            family_bits.append(f"{family}（{ident}，{lone_kw}）")
-        elif ident:
-            family_bits.append(f"{family}（{ident}）")
-        elif tier_text and lone_kw:
-            family_bits.append(f"{family}（{tier_text}，{lone_kw}）")
-        elif tier_text:
-            family_bits.append(f"{family}（{tier_text}）")
-        elif lone_kw:
-            family_bits.append(f"{family}（{lone_kw}）")
+        labels, lone, group_800, group_tiers = family_power_labels(
+            family, items, models, records, country
+        )
+        saw_800 = saw_800 or group_800
+        saw_tiers = saw_tiers or group_tiers
+        if confirmed and not pending and not excluded:
+            for name in confirmed:
+                if name not in product_labels:
+                    product_labels.append(name)
+                product_tiers.setdefault(name, [])
+                for item in labels or ([lone] if lone else []):
+                    if item not in product_tiers[name]:
+                        product_tiers[name].append(item)
+            for model, tier, base in items:
+                confirmed_tokens.add(base or model)
+                confirmed_tokens.add(model)
         else:
-            kw = power_label(family, records, country)
-            family_bits.append(f"{family}（{kw}）" if kw else family)
+            power = join_list(labels) or lone
+            if power and power not in unknown_powers:
+                unknown_powers.append(power)
+            if family not in unknown_codes:
+                unknown_codes.append(family)
 
-        for name in pending:
-            note = f"{family} 是否即 {name}，名单上看不出来"
-            if note not in pending_notes:
-                pending_notes.append(note)
-        for name in excluded:
-            note = f"{family} 未计入 {name}"
-            if note not in exclude_notes:
-                exclude_notes.append(note)
+    focus_order = [spec["model"] for spec in FOCUS]
+    product_labels.sort(key=lambda name: focus_order.index(name) if name in focus_order else 99)
 
     brand_week = f"{label}这周" if re.search(r"[\u4e00-\u9fff]$", label) else f"{label} 这周"
     if group["kind"] == "new":
-        parts = [f"{brand_week}在{country}新出现 {n} 个型号代码。"]
+        parts = [f"{brand_week}在{country}新出现的，"]
     else:
-        parts = [f"{brand_week}在{country}新增的 {n} 个型号代码，不是 {n} 款新机器。"]
-    if family_bits:
-        parts.append("它们是 " + "；".join(family_bits) + "。")
+        parts = [f"{brand_week}在{country}新增的，不是 {n} 款新机器。"]
+
+    product_bits = []
+    shared = None
+    if product_labels:
+        first = product_tiers.get(product_labels[0]) or []
+        if first and all((product_tiers.get(name) or []) == first for name in product_labels):
+            shared = first
+    def product_verb(names, verb):
+        joined = join_cn(names) if isinstance(names, list) else names
+        gap = " " if re.search(r"[A-Za-z0-9]$", joined) else ""
+        return joined + gap + verb
+    if shared:
+        verb = "都登记了 " if len(product_labels) > 1 else "登记了 "
+        product_bits.append(product_verb(product_labels, verb) + join_list(shared))
+    else:
+        for name in product_labels:
+            tiers = product_tiers.get(name) or []
+            if tiers:
+                product_bits.append(product_verb(name, "登记了 ") + join_list(tiers))
+            else:
+                product_bits.append(name)
+    if product_bits:
+        if group["kind"] == "new":
+            parts.append("是 " + "；".join(product_bits) + "。")
+        else:
+            parts.append("；".join(product_bits) + "。")
+    elif group["kind"] == "new":
+        parts.append("名单上看不出对应哪一款机器。")
+
     if battery:
         parts.append("区别是扩展电池数量：主机，以及主机加 1 到 5 块扩展电池。这意味着同一功率档按电池配置分开登记了。")
     else:
         variant_notes = trailing_variant_note(models, records, country)
         if variant_notes:
             parts.append("；".join(variant_notes) + "。")
-        elif any(split_battery_suffix(m, models)[1] is None for m in models):
-            parts.append(f"{country}名单没有 -1 到 -5 的电池后缀，看不出主机和扩展电池是否分开登记。")
+        elif product_labels and any(split_battery_suffix(m, models)[1] is None for m in models):
+            parts.append(f"{country}名单没有把主机和扩展电池分开登记。")
 
     if country == "比利时":
-        pnp, c10_only, dates = [], [], []
+        pnp_labels, c10_labels = [], []
         for model in models:
             recs = records_for_model(model, records, country)
             certs = {r.get("cert") for r in recs}
             base, idx = split_battery_suffix(model, models)
             token = base if idx is not None else model
-            if "Plug&Play" in certs and token not in pnp:
-                pnp.append(token)
-            elif "C10/26" in certs and token not in c10_only and token not in pnp:
-                c10_only.append(token)
-            for r in recs:
-                if r.get("cert") == "C10/26" and r.get("date") and r.get("date") not in dates:
-                    dates.append(r.get("date"))
-        if dates:
-            parts.append("C10/26 认可日是 " + "、".join(dates) + "。")
-        if pnp and c10_only:
-            def list_label(tokens):
-                grouped_tokens = defaultdict(list)
-                order = []
-                lone = []
-                for token in tokens:
-                    family, tier, base = family_and_tier(token, models)
-                    if tier:
-                        if family not in grouped_tokens:
-                            order.append(family)
-                        grouped_tokens[family].append((tier, base or token))
-                    else:
-                        kw = power_label(token, records, country)
-                        lone.append(f"{token}（{kw}）" if kw else token)
-                bits = []
-                for family in order:
-                    labels = []
-                    for tier, base in sorted(grouped_tokens[family], key=lambda x: tier_sort_key(x[0])):
-                        text, _, _ = describe_tier(base, tier, records, country)
-                        labels.append(text or f"-{tier} 档")
-                    bits.append(f"{family} 的 " + "、".join(labels))
-                bits.extend(lone)
-                return join_cn(bits)
+            if token not in confirmed_tokens and model not in confirmed_tokens:
+                continue
+            _, tier, _ = family_and_tier(token, models)
+            text, _, _ = tier_phrase(token, tier, records, country)
+            if not text:
+                continue
+            if "Plug&Play" in certs and text not in pnp_labels:
+                pnp_labels.append(text)
+            elif "C10/26" in certs and text not in c10_labels and text not in pnp_labels:
+                c10_labels.append(text)
+        def power_sort(label):
+            kw = parse_power_kw(label)
+            if kw is None:
+                m = re.search(r"(\d+)", label or "")
+                kw = (int(m.group(1)) / 10.0) if m and label.startswith("-") else 999
+            elif "W" in label and "kW" not in label:
+                kw = kw / 1000.0 if kw > 20 else kw
+            return kw if kw is not None else 999
+        pnp_labels = sorted(pnp_labels, key=power_sort)
+        c10_labels = sorted(c10_labels, key=power_sort)
+        if pnp_labels and c10_labels:
             parts.append(
                 "其中 "
-                + list_label(pnp)
-                + "也在 Plug&Play 清单；"
-                + list_label(c10_only)
-                + "只在 C10/26。"
+                + join_list(pnp_labels)
+                + " 也在 Plug&Play 清单；更高功率档只在 C10/26。"
             )
 
-    extra = exclude_notes + pending_notes
-    if extra:
-        parts.append("；".join(extra) + "。")
-    return "".join(parts), saw_800, battery, saw_tiers
+    unknown = {
+        "powers": unknown_powers,
+        "codes": unknown_codes,
+    }
+    return "".join(parts), saw_800, battery, saw_tiers, unknown
 
 
 def build_week_notes(run_date, weekly_row, records):
@@ -1339,28 +1366,36 @@ def build_week_notes(run_date, weekly_row, records):
             paragraphs.append("本周没有新的品牌型号，也没有重点型号的国家或状态变化。")
         return [{"date": run_date, "title": "本周说明", "paragraphs": paragraphs}]
 
+    unknown_powers = []
+    unknown_codes = []
     for group in added:
-        text, group_800, group_battery, group_tiers = describe_added_group(group, records)
+        text, group_800, group_battery, group_tiers, unknown = describe_added_group(group, records)
         paragraphs.append(text)
         saw_800 = saw_800 or group_800
         saw_tiers = saw_tiers or group_tiers
+        for power in unknown.get("powers") or []:
+            if power not in unknown_powers:
+                unknown_powers.append(power)
+        for code in unknown.get("codes") or []:
+            if code not in unknown_codes:
+                unknown_codes.append(code)
 
     for group in removed:
         label = BRAND_LABEL.get(group["brand"], group["brand"])
         brand_week = f"{label}这周" if re.search(r"[\u4e00-\u9fff]$", label) else f"{label} 这周"
         paragraphs.append(
-            f"{brand_week}在{group['country']}名单中不再出现："
-            + "、".join(group["models"])
-            + "。名单上看不出是证书到期、撤回，还是名单改写。"
+            f"{brand_week}在{group['country']}名单中不再出现这些登记。"
+            "名单上看不出是证书到期、撤回，还是名单改写。"
         )
 
-    if focus:
-        focus_text = "；".join(focus).replace("Anker ", "安克 ")
-        paragraphs.append("重点型号方面，" + focus_text + "。")
-
     closer = []
+    if unknown_powers or unknown_codes:
+        if unknown_powers:
+            closer.append("另外还有 " + join_list(unknown_powers) + " 登记，名单上看不出对应哪一款机器。")
+        else:
+            closer.append("另外还有身份未确认的登记，名单上看不出对应哪一款机器。")
     if saw_tiers or saw_800:
-        closer.append("同一系列会按 800 W 等功率档分别登记，但名单看不出生产和出货是怎么分开的。")
+        closer.append("同一系列按 800 W 等功率档分别登记，但名单看不出生产和出货是怎么分开的。")
     uk_changed = any(g.get("country") == "英国" for g in added)
     if (saw_tiers or saw_800 or uk_changed) and uk_low_power_has_g100(records):
         closer.append("功率分得更细，也不等于就不用做 G100：较早的低功率型号里，不少仍同时登记了 G100。")
