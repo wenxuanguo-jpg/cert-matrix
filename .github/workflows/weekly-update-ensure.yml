@@ -1,0 +1,102 @@
+name: Ensure Thursday certification update started
+
+on:
+  schedule:
+    # Cloudflare 在周四 09:00 Asia/Shanghai 调用 weekly-update 的 workflow_dispatch。
+    # 这些 GitHub 检查只在本周更新尚未成功、也没有正在运行时才补发。
+    - cron: "7 9 * * 4"
+      timezone: "Asia/Shanghai"
+    - cron: "23 9 * * 4"
+      timezone: "Asia/Shanghai"
+    - cron: "53 9 * * 4"
+      timezone: "Asia/Shanghai"
+    - cron: "37 10 * * 4"
+      timezone: "Asia/Shanghai"
+    - cron: "17 14 * * 4"
+      timezone: "Asia/Shanghai"
+    - cron: "17 20 * * 4"
+      timezone: "Asia/Shanghai"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+concurrency:
+  group: ensure-weekly-cert-update
+  cancel-in-progress: false
+
+jobs:
+  ensure:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch weekly update if this week's run is missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TZ: Asia/Shanghai
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+          from datetime import datetime, timedelta
+          from zoneinfo import ZoneInfo
+
+          tz = ZoneInfo("Asia/Shanghai")
+          now = datetime.now(tz)
+          days_since_thursday = (now.weekday() - 3) % 7
+          thursday = (now - timedelta(days=days_since_thursday)).date()
+          since = datetime(thursday.year, thursday.month, thursday.day, tzinfo=tz)
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          raw = subprocess.check_output(
+              [
+                  "gh",
+                  "api",
+                  f"repos/{repo}/actions/workflows/weekly-update.yml/runs?per_page=50",
+              ],
+              text=True,
+          )
+          runs = json.loads(raw).get("workflow_runs", [])
+
+          def created_at(run):
+              return datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(tz)
+
+          week_runs = [run for run in runs if created_at(run) >= since]
+          active = [
+              run
+              for run in week_runs
+              if run.get("status") in {"queued", "in_progress", "pending", "waiting", "requested"}
+          ]
+          succeeded = [
+              run
+              for run in week_runs
+              if run.get("status") == "completed" and run.get("conclusion") == "success"
+          ]
+
+          print(f"Asia/Shanghai now: {now.isoformat()}")
+          print(f"Week window starts: {since.isoformat()}")
+          print(f"Runs since Thursday: {len(week_runs)}")
+          for run in week_runs:
+              print(
+                  f"- {run['id']} event={run['event']} status={run['status']} "
+                  f"conclusion={run.get('conclusion')} created={run['created_at']}"
+              )
+
+          if active:
+              print("Weekly update is already queued or running; no dispatch.")
+              sys.exit(0)
+          if succeeded:
+              events = ", ".join(sorted({run["event"] for run in succeeded}))
+              print(
+                  "Weekly update already succeeded this week "
+                  f"(event: {events}); no dispatch."
+              )
+              sys.exit(0)
+
+          print("No successful weekly update this week; dispatching weekly-update.yml on main.")
+          subprocess.check_call(
+              ["gh", "workflow", "run", "weekly-update.yml", "--ref", "main"]
+          )
+          PY

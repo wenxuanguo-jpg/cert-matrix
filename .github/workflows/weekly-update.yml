@@ -2,14 +2,17 @@ name: Weekly certification matrix update
 
 on:
   schedule:
-    # 每周四 09:00 北京时间 = 01:00 UTC
-    - cron: "0 1 * * 4"
+    # GitHub 侧周四兜底：09:00 Asia/Shanghai。主触发是 Cloudflare 在同一时刻调用 workflow_dispatch。
+    # 若本周更新已经成功或正在运行，这次 schedule 会跳过，避免重复抓取。
+    - cron: "0 9 * * 4"
+      timezone: "Asia/Shanghai"
   workflow_dispatch:
 
 permissions:
   contents: write
   pages: write
   id-token: write
+  actions: read
 
 concurrency:
   group: weekly-cert-update
@@ -22,23 +25,97 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Skip scheduled fallback if this week's update already ran
+        id: gate
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+          from datetime import datetime, timedelta
+          from zoneinfo import ZoneInfo
+
+          tz = ZoneInfo("Asia/Shanghai")
+          now = datetime.now(tz)
+          days_since_thursday = (now.weekday() - 3) % 7
+          thursday = (now - timedelta(days=days_since_thursday)).date()
+          since = datetime(thursday.year, thursday.month, thursday.day, tzinfo=tz)
+          current_run_id = int(os.environ["GITHUB_RUN_ID"])
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          raw = subprocess.check_output(
+              [
+                  "gh",
+                  "api",
+                  f"repos/{repo}/actions/workflows/weekly-update.yml/runs?per_page=50",
+              ],
+              text=True,
+          )
+          runs = json.loads(raw).get("workflow_runs", [])
+
+          def created_at(run):
+              return datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).astimezone(tz)
+
+          week_runs = [
+              run
+              for run in runs
+              if run["id"] != current_run_id and created_at(run) >= since
+          ]
+          active = [
+              run
+              for run in week_runs
+              if run.get("status") in {"queued", "in_progress", "pending", "waiting", "requested"}
+          ]
+          succeeded = [
+              run
+              for run in week_runs
+              if run.get("status") == "completed" and run.get("conclusion") == "success"
+          ]
+
+          skip = bool(active or succeeded)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write(f"skip={'true' if skip else 'false'}\n")
+
+          print(f"Asia/Shanghai now: {now.isoformat()}")
+          print(f"Week window starts: {since.isoformat()}")
+          for run in week_runs:
+              print(
+                  f"- {run['id']} event={run['event']} status={run['status']} "
+                  f"conclusion={run.get('conclusion')} created={run['created_at']}"
+              )
+          if active:
+              print("This week's update is already queued or running; skip scheduled fallback.")
+          elif succeeded:
+              print("This week's update already succeeded, including workflow_dispatch; skip scheduled fallback.")
+          else:
+              print("No successful update this week; scheduled fallback will run.")
+          PY
+
       - uses: actions/checkout@v4
+        if: steps.gate.outputs.skip != 'true'
 
       - uses: actions/setup-python@v5
+        if: steps.gate.outputs.skip != 'true'
         with:
           python-version: "3.12"
 
       - name: Install parsers
+        if: steps.gate.outputs.skip != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y poppler-utils
           pip install openpyxl
 
       - name: Fetch six-country registers and update matrix
+        if: steps.gate.outputs.skip != 'true'
         run: python3 scripts/weekly_update.py
 
       - name: Commit matrix if changed
         id: commit
+        if: steps.gate.outputs.skip != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -53,15 +130,19 @@ jobs:
           fi
 
       - name: Publish only the matrix page
+        if: steps.gate.outputs.skip != 'true'
         run: |
           mkdir -p _site
           cp index.html _site/index.html
 
       - uses: actions/configure-pages@v5
+        if: steps.gate.outputs.skip != 'true'
 
       - uses: actions/upload-pages-artifact@v3
+        if: steps.gate.outputs.skip != 'true'
         with:
           path: _site
 
       - id: deployment
         uses: actions/deploy-pages@v4
+        if: steps.gate.outputs.skip != 'true'
