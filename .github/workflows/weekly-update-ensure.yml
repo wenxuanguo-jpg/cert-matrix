@@ -2,16 +2,19 @@ name: Ensure Thursday certification update started
 
 on:
   schedule:
-    # GitHub 的 schedule 可能延迟或整次丢弃。这些检查全部留在 GitHub Actions，
-    # 只在本周四 09:00 的更新没有成功启动时，才补发 weekly-update。
-    - cron: "17 11 * * 4"
+    # Cloudflare 在周四 09:00 Asia/Shanghai 调用 weekly-update 的 workflow_dispatch。
+    # 这些 GitHub 检查只在本周更新尚未成功、也没有正在运行时才补发。
+    - cron: "7 9 * * 4"
+      timezone: "Asia/Shanghai"
+    - cron: "23 9 * * 4"
+      timezone: "Asia/Shanghai"
+    - cron: "53 9 * * 4"
+      timezone: "Asia/Shanghai"
+    - cron: "37 10 * * 4"
       timezone: "Asia/Shanghai"
     - cron: "17 14 * * 4"
       timezone: "Asia/Shanghai"
-    - cron: "17 18 * * 4"
-      timezone: "Asia/Shanghai"
-    # 若周四全天都没有成功跑完，周五上午再补一次。
-    - cron: "17 9 * * 5"
+    - cron: "17 20 * * 4"
       timezone: "Asia/Shanghai"
   workflow_dispatch:
 
@@ -42,7 +45,6 @@ jobs:
 
           tz = ZoneInfo("Asia/Shanghai")
           now = datetime.now(tz)
-          # Thursday is the update day. Friday catch-up still looks back to Thursday.
           days_since_thursday = (now.weekday() - 3) % 7
           thursday = (now - timedelta(days=days_since_thursday)).date()
           since = datetime(thursday.year, thursday.month, thursday.day, tzinfo=tz)
@@ -86,7 +88,11 @@ jobs:
               print("Weekly update is already queued or running; no dispatch.")
               sys.exit(0)
           if succeeded:
-              print("Weekly update already succeeded this week; no dispatch.")
+              events = ", ".join(sorted({run["event"] for run in succeeded}))
+              print(
+                  "Weekly update already succeeded this week "
+                  f"(event: {events}); no dispatch."
+              )
               sys.exit(0)
 
           print("No successful weekly update this week; dispatching weekly-update.yml on main.")
