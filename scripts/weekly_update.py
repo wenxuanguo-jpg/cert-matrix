@@ -10,7 +10,7 @@
   - 某个国家下载或解析失败时，不用旧文件冒充新名单；该国矩阵格子保持上次内容，并在每周记录里写明。
   - 重点型号格子只有在匹配到的型号、认证、日期或状态变化时才改写。没变就保留原来的精简措辞。
   - 品牌新机器只看 Anker、Marstek、EcoFlow。同一型号只是多了功率档或子型号时，单独标明，不算新机器。
-  - matrix.json 的 week_notes 是人工说明。每周抓取不改、不删，生成页面时放在「本周变化」下面。
+  - matrix.json 的 week_notes 按当周已记录的变化重写，生成页面时放在「本周变化」下面。没有变化时也改写当周说明，不沿用上一周。
 """
 import argparse
 import csv
@@ -895,6 +895,527 @@ def update_nl_note(matrix, source_date):
     matrix["notes"] = notes
 
 
+BRAND_LABEL = {"Anker": "安克", "EcoFlow": "EcoFlow", "Marstek": "Marstek"}
+ADD_NEW_RE = re.compile(r"^(\S+) 在(\S+)新出现：(.+)$")
+ADD_TIER_RE = re.compile(r"^(\S+) 在(\S+)新增型号代码，前缀与已有型号相同，可能是功率档或子型号：(.+)$")
+REMOVE_RE = re.compile(r"^(\S+) 在(\S+)名单中不再出现：(.+)$")
+FAIL_RE = re.compile(r"本次未更新到：([^。]+)")
+
+
+def split_weekly_bits(text):
+    text = (text or "").strip()
+    if not text or text in ("无", "本周无变化"):
+        return []
+    return [b.strip() for b in text.split("；") if b.strip() and b.strip() not in ("无", "本周无变化")]
+
+
+def parse_model_list(text):
+    return [norm_token(p) for p in re.split(r"[、,，]", text or "") if norm_token(p)]
+
+
+def parse_power_kw(value):
+    t = str(value or "").strip().replace(",", ".")
+    if not t:
+        return None
+    m = re.search(r"(\d+(?:\.\d+)?)", t)
+    if not m:
+        return None
+    num = float(m.group(1))
+    if num > 100:  # 名单偶发用 W
+        num = num / 1000.0
+    return num
+
+
+def format_kw(num):
+    if num is None:
+        return ""
+    if num < 1 - 1e-9:
+        return f"{int(round(num * 1000))} W"
+    if abs(num - round(num)) < 1e-9:
+        return f"{int(round(num))} kW"
+    text = f"{num:.3f}".rstrip("0").rstrip(".")
+    return f"{text} kW"
+
+
+def records_for_model(model, records, country=None):
+    wanted = norm_token(model)
+    out = []
+    for r in records:
+        if norm_token(r.get("model")) != wanted:
+            continue
+        if country and r.get("country") != country:
+            continue
+        out.append(r)
+    return out
+
+
+def powers_for_model(model, records, country=None):
+    wanted = norm_token(model)
+    local, other = [], []
+    for r in records:
+        if norm_token(r.get("model")) != wanted:
+            continue
+        kw = parse_power_kw(r.get("power"))
+        if kw is None:
+            continue
+        if country and r.get("country") == country:
+            local.append(kw)
+        else:
+            other.append(kw)
+    vals = local or other
+    uniq = []
+    for v in vals:
+        if not any(abs(v - u) < 1e-6 for u in uniq):
+            uniq.append(v)
+    return uniq
+
+
+def power_label(model, records, country=None):
+    vals = powers_for_model(model, records, country)
+    if len(vals) == 1:
+        return format_kw(vals[0])
+    # 主机代码没有功率时，试同一主机加电池后缀的记录
+    if not vals:
+        for i in range(1, 6):
+            vals = powers_for_model(f"{norm_token(model)}-{i}", records, country)
+            if len(vals) == 1:
+                return format_kw(vals[0])
+    return ""
+
+
+def focus_identity(model):
+    confirmed, pending, excluded = [], [], []
+    t = norm_token(model)
+    for spec in FOCUS:
+        for ex in spec["exclude"]:
+            if re.search(ex, t) and spec["model"] not in excluded:
+                excluded.append(spec["model"])
+        kind = focus_match(model, spec)
+        if kind == "ok" and spec["model"] not in confirmed:
+            confirmed.append(spec["model"])
+        elif kind == "pending" and spec["model"] not in pending:
+            pending.append(spec["model"])
+    return confirmed, pending, excluded
+
+
+def split_battery_suffix(model, siblings):
+    """只在同一批代码出现主机 / 主机-1..-5 这种写法时，才把末尾 -1..-5 读成电池配置。"""
+    t = norm_token(model)
+    sibling_set = {norm_token(x) for x in siblings}
+    m = re.match(r"^(.*-\d+)-([1-5])$", t)
+    if m:
+        return m.group(1), int(m.group(2))
+    m = re.match(r"^(.*[A-Z0-9])-([1-5])$", t)
+    if not m:
+        return t, None
+    base = m.group(1)
+    related = base in sibling_set or any(f"{base}-{i}" in sibling_set for i in range(1, 6))
+    if related:
+        return base, int(m.group(2))
+    return t, None
+
+
+def family_and_tier(model, siblings):
+    base, idx = split_battery_suffix(model, siblings)
+    token = base if idx is not None else norm_token(model)
+    m = re.match(r"^(.*?)-(EU|UK)-(\d{2,4})$", token)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}", m.group(3), token
+    # 安克功率档写在型号末尾，如 A17E23Z1-25、AE1113Z1-8。型号本身以数字结尾。
+    m = re.match(r"^(.+Z\d)-(\d{1,3})$", token)
+    if m:
+        return m.group(1), m.group(2), token
+    return token, "", token
+
+
+def battery_indexes_by_base(models):
+    grouped = defaultdict(set)
+    unsuffixed = set()
+    for model in models:
+        base, idx = split_battery_suffix(model, models)
+        if idx is None:
+            unsuffixed.add(base)
+        else:
+            grouped[base].add(idx)
+    return grouped, unsuffixed
+
+
+def looks_like_battery_family(models):
+    grouped, unsuffixed = battery_indexes_by_base(models)
+    for base, indexes in grouped.items():
+        if len(indexes) >= 3:
+            return True
+        if indexes and base in unsuffixed and len(indexes) >= 1:
+            return True
+    return False
+
+
+def trailing_variant_note(models, records, country):
+    """同一功率档只多出 -2 这类后缀、又不是电池配置时，说明名单看不出含义。"""
+    grouped, unsuffixed = battery_indexes_by_base(models)
+    notes = []
+    country_models = {
+        norm_token(r.get("model"))
+        for r in records
+        if r.get("country") == country
+    }
+    for base, indexes in grouped.items():
+        family_models = [m for m in models if split_battery_suffix(m, models)[0] == base]
+        if looks_like_battery_family(family_models):
+            continue
+        if len(indexes) == 1:
+            idx = next(iter(indexes))
+            prev = []
+            if base in country_models:
+                prev.append("主机代码")
+            for i in range(1, 6):
+                if i != idx and f"{base}-{i}" in country_models:
+                    prev.append(f"-{i}")
+            extra = f"-{idx} 具体代表什么，名单上看不出来"
+            if prev:
+                extra = f"同样功率此前已有 {'、'.join(prev)}。-{idx} 具体代表什么，名单上看不出来"
+            if extra not in notes:
+                notes.append(extra)
+    return notes
+
+
+def join_cn(items):
+    items = [x for x in items if x]
+    if not items:
+        return ""
+    if len(items) == 1:
+        return items[0]
+    if len(items) == 2:
+        return items[0] + " 和 " + items[1]
+    return "、".join(items[:-1]) + " 和 " + items[-1]
+
+
+def join_list(items):
+    items = [x for x in items if x]
+    return "、".join(items)
+
+
+def uk_low_power_has_g100(records):
+    for r in records:
+        if r.get("country") != "英国":
+            continue
+        if "G100" not in (r.get("cert") or ""):
+            continue
+        kw = parse_power_kw(r.get("power"))
+        model = norm_token(r.get("model"))
+        if kw is not None and kw <= 0.8 + 1e-9:
+            return True
+        if re.search(r"-(8|800)(-[1-5])?$", model):
+            return True
+    return False
+
+
+def parse_week_changes(weekly_row):
+    brand_bits = split_weekly_bits(weekly_row[1] if weekly_row and len(weekly_row) > 1 else "")
+    focus_bits = split_weekly_bits(weekly_row[2] if weekly_row and len(weekly_row) > 2 else "")
+    added, removed, failed, focus = [], [], [], []
+    for bit in brand_bits + focus_bits:
+        m = FAIL_RE.search(bit)
+        if m:
+            failed.extend([c.strip() for c in re.split(r"[、,，]", m.group(1)) if c.strip()])
+        m_new = ADD_NEW_RE.match(bit)
+        m_tier = ADD_TIER_RE.match(bit)
+        if m_new or m_tier:
+            m = m_new or m_tier
+            added.append({
+                "brand": m.group(1),
+                "country": m.group(2),
+                "kind": "new" if m_new else "tier",
+                "models": parse_model_list(m.group(3)),
+            })
+            continue
+        m = REMOVE_RE.match(bit)
+        if m:
+            removed.append({
+                "brand": m.group(1),
+                "country": m.group(2),
+                "models": parse_model_list(m.group(3)),
+            })
+            continue
+        if bit.startswith("本次未更新到"):
+            continue
+        if bit:
+            focus.append(bit)
+    seen = set()
+    failed_unique = []
+    for c in failed:
+        if c not in seen:
+            seen.add(c)
+            failed_unique.append(c)
+    return added, removed, focus, failed_unique
+
+
+def tier_sort_key(tier):
+    try:
+        return (0, int(tier))
+    except (TypeError, ValueError):
+        return (1, str(tier))
+
+
+def describe_tier(base, tier, records, country):
+    kw = power_label(base, records, country)
+    if kw:
+        return f"{kw} 档", True, kw.startswith("0.8") or tier in ("8", "800")
+    if tier:
+        return f"-{tier} 档", True, tier in ("8", "800")
+    return "", False, False
+
+
+def tier_phrase(base, tier, records, country):
+    kw = power_label(base, records, country)
+    if kw:
+        return kw, True, kw.endswith(" W") or tier in ("8", "800")
+    if tier:
+        return f"-{tier} 档", True, tier in ("8", "800")
+    return "", False, False
+
+
+def family_power_labels(family, items, models, records, country):
+    bases = []
+    for model, tier, base in items:
+        token = base or model
+        if token not in bases:
+            bases.append(token)
+    bases = sorted(bases, key=lambda b: tier_sort_key(family_and_tier(b, models)[1]))
+    labels = []
+    saw_800 = False
+    saw_tiers = False
+    lone = ""
+    for base in bases:
+        _, tier, _ = family_and_tier(base, models)
+        text, is_tier, is_800 = tier_phrase(base, tier, records, country)
+        saw_tiers = saw_tiers or is_tier
+        saw_800 = saw_800 or is_800
+        if text:
+            if text not in labels:
+                labels.append(text)
+        else:
+            kw = power_label(base, records, country) or power_label(family, records, country)
+            if kw:
+                lone = kw
+                if kw.endswith(" W"):
+                    saw_800 = True
+    return labels, lone, saw_800, saw_tiers
+
+
+def describe_added_group(group, records):
+    brand = group["brand"]
+    country = group["country"]
+    models = group["models"]
+    label = BRAND_LABEL.get(brand, brand)
+    n = len(models)
+    battery = looks_like_battery_family(models)
+    grouped = defaultdict(list)
+    family_order = []
+    for model in models:
+        family, tier, base = family_and_tier(model, models)
+        grouped[family].append((model, tier, base))
+        if family not in family_order:
+            family_order.append(family)
+
+    product_labels = []
+    product_tiers = {}
+    unknown_powers = []
+    unknown_codes = []
+    saw_800 = False
+    saw_tiers = False
+    confirmed_tokens = set()
+
+    for family in family_order:
+        items = grouped[family]
+        confirmed, pending, excluded = [], [], []
+        for model, tier, base in items:
+            c, p, e = focus_identity(model)
+            for name in c:
+                if name not in confirmed:
+                    confirmed.append(name)
+            for name in p:
+                if name not in pending:
+                    pending.append(name)
+            for name in e:
+                if name not in excluded:
+                    excluded.append(name)
+        labels, lone, group_800, group_tiers = family_power_labels(
+            family, items, models, records, country
+        )
+        saw_800 = saw_800 or group_800
+        saw_tiers = saw_tiers or group_tiers
+        if confirmed and not pending and not excluded:
+            for name in confirmed:
+                if name not in product_labels:
+                    product_labels.append(name)
+                product_tiers.setdefault(name, [])
+                for item in labels or ([lone] if lone else []):
+                    if item not in product_tiers[name]:
+                        product_tiers[name].append(item)
+            for model, tier, base in items:
+                confirmed_tokens.add(base or model)
+                confirmed_tokens.add(model)
+        else:
+            power = join_list(labels) or lone
+            if power and power not in unknown_powers:
+                unknown_powers.append(power)
+            if family not in unknown_codes:
+                unknown_codes.append(family)
+
+    focus_order = [spec["model"] for spec in FOCUS]
+    product_labels.sort(key=lambda name: focus_order.index(name) if name in focus_order else 99)
+
+    brand_week = f"{label}这周" if re.search(r"[\u4e00-\u9fff]$", label) else f"{label} 这周"
+    if group["kind"] == "new":
+        parts = [f"{brand_week}在{country}新出现的，"]
+    else:
+        parts = [f"{brand_week}在{country}新增的，不是 {n} 款新机器。"]
+
+    product_bits = []
+    shared = None
+    if product_labels:
+        first = product_tiers.get(product_labels[0]) or []
+        if first and all((product_tiers.get(name) or []) == first for name in product_labels):
+            shared = first
+    def product_verb(names, verb):
+        joined = join_cn(names) if isinstance(names, list) else names
+        gap = " " if re.search(r"[A-Za-z0-9]$", joined) else ""
+        return joined + gap + verb
+    if shared:
+        verb = "都登记了 " if len(product_labels) > 1 else "登记了 "
+        product_bits.append(product_verb(product_labels, verb) + join_list(shared))
+    else:
+        for name in product_labels:
+            tiers = product_tiers.get(name) or []
+            if tiers:
+                product_bits.append(product_verb(name, "登记了 ") + join_list(tiers))
+            else:
+                product_bits.append(name)
+    if product_bits:
+        if group["kind"] == "new":
+            parts.append("是 " + "；".join(product_bits) + "。")
+        else:
+            parts.append("；".join(product_bits) + "。")
+    elif group["kind"] == "new":
+        parts.append("名单上看不出对应哪一款机器。")
+
+    if battery:
+        parts.append("区别是扩展电池数量：主机，以及主机加 1 到 5 块扩展电池。这意味着同一功率档按电池配置分开登记了。")
+    else:
+        variant_notes = trailing_variant_note(models, records, country)
+        if variant_notes:
+            parts.append("；".join(variant_notes) + "。")
+        elif product_labels and any(split_battery_suffix(m, models)[1] is None for m in models):
+            parts.append(f"{country}名单没有把主机和扩展电池分开登记。")
+
+    if country == "比利时":
+        pnp_labels, c10_labels = [], []
+        for model in models:
+            recs = records_for_model(model, records, country)
+            certs = {r.get("cert") for r in recs}
+            base, idx = split_battery_suffix(model, models)
+            token = base if idx is not None else model
+            if token not in confirmed_tokens and model not in confirmed_tokens:
+                continue
+            _, tier, _ = family_and_tier(token, models)
+            text, _, _ = tier_phrase(token, tier, records, country)
+            if not text:
+                continue
+            if "Plug&Play" in certs and text not in pnp_labels:
+                pnp_labels.append(text)
+            elif "C10/26" in certs and text not in c10_labels and text not in pnp_labels:
+                c10_labels.append(text)
+        def power_sort(label):
+            kw = parse_power_kw(label)
+            if kw is None:
+                m = re.search(r"(\d+)", label or "")
+                kw = (int(m.group(1)) / 10.0) if m and label.startswith("-") else 999
+            elif "W" in label and "kW" not in label:
+                kw = kw / 1000.0 if kw > 20 else kw
+            return kw if kw is not None else 999
+        pnp_labels = sorted(pnp_labels, key=power_sort)
+        c10_labels = sorted(c10_labels, key=power_sort)
+        if pnp_labels and c10_labels:
+            parts.append(
+                "其中 "
+                + join_list(pnp_labels)
+                + " 也在 Plug&Play 清单；更高功率档只在 C10/26。"
+            )
+
+    unknown = {
+        "powers": unknown_powers,
+        "codes": unknown_codes,
+    }
+    return "".join(parts), saw_800, battery, saw_tiers, unknown
+
+
+def build_week_notes(run_date, weekly_row, records):
+    added, removed, focus, failed = parse_week_changes(weekly_row or ["", "", ""])
+    paragraphs = []
+    saw_800 = False
+    saw_tiers = False
+
+    if not added and not removed and not focus:
+        if failed:
+            paragraphs.append(
+                "本周没有记下新的品牌型号，也没有重点型号的国家或状态变化。"
+                "本次未更新到：" + "、".join(failed) + "。这些国家的格子保持上次内容。"
+            )
+        else:
+            paragraphs.append("本周没有新的品牌型号，也没有重点型号的国家或状态变化。")
+        return [{"date": run_date, "title": "本周说明", "paragraphs": paragraphs}]
+
+    unknown_powers = []
+    unknown_codes = []
+    for group in added:
+        text, group_800, group_battery, group_tiers, unknown = describe_added_group(group, records)
+        paragraphs.append(text)
+        saw_800 = saw_800 or group_800
+        saw_tiers = saw_tiers or group_tiers
+        for power in unknown.get("powers") or []:
+            if power not in unknown_powers:
+                unknown_powers.append(power)
+        for code in unknown.get("codes") or []:
+            if code not in unknown_codes:
+                unknown_codes.append(code)
+
+    for group in removed:
+        label = BRAND_LABEL.get(group["brand"], group["brand"])
+        brand_week = f"{label}这周" if re.search(r"[\u4e00-\u9fff]$", label) else f"{label} 这周"
+        paragraphs.append(
+            f"{brand_week}在{group['country']}名单中不再出现这些登记。"
+            "名单上看不出是证书到期、撤回，还是名单改写。"
+        )
+
+    closer = []
+    if unknown_powers or unknown_codes:
+        if unknown_powers:
+            closer.append("另外还有 " + join_list(unknown_powers) + " 登记，名单上看不出对应哪一款机器。")
+        else:
+            closer.append("另外还有身份未确认的登记，名单上看不出对应哪一款机器。")
+    if saw_tiers or saw_800:
+        closer.append("同一系列按 800 W 等功率档分别登记，但名单看不出生产和出货是怎么分开的。")
+    uk_changed = any(g.get("country") == "英国" for g in added)
+    if (saw_tiers or saw_800 or uk_changed) and uk_low_power_has_g100(records):
+        closer.append("功率分得更细，也不等于就不用做 G100：较早的低功率型号里，不少仍同时登记了 G100。")
+    if closer:
+        paragraphs.append("".join(closer))
+
+    if failed:
+        paragraphs.append("本次未更新到：" + "、".join(failed) + "。这些国家的格子保持上次内容。")
+
+    paragraphs = [p.strip() for p in paragraphs if p and p.strip()]
+    return [{"date": run_date, "title": "本周说明", "paragraphs": paragraphs}]
+
+
+def current_week_row(weekly, run_date):
+    for row in reversed(weekly or []):
+        if row and row[0] == run_date and row[1] != "基线":
+            return row
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--from-snapshot", default="")
@@ -997,8 +1518,6 @@ def main():
         return
 
     matrix = json.loads(MATRIX_PATH.read_text(encoding="utf-8"))
-    # 人工说明写在 week_notes。后面只改登记和每周记录，保存前把这段原样放回去。
-    week_notes = matrix.get("week_notes")
     update_subtitle(matrix)
 
     focus_changes = []
@@ -1085,8 +1604,8 @@ def main():
     if nl_date and "荷兰" not in failed:
         update_nl_note(matrix, nl_date)
 
-    if week_notes is not None:
-        matrix["week_notes"] = week_notes
+    week_row = current_week_row(weekly, run_date) or [run_date, brand_cell, focus_cell]
+    matrix["week_notes"] = build_week_notes(run_date, week_row, merged)
 
     save_json(MATRIX_PATH, matrix)
     rebuild_html()
