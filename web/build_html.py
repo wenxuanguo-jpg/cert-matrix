@@ -63,7 +63,7 @@ else:
     change_html = "".join(parts)
 
 def render_week_notes(notes):
-    # 人工说明。每周抓取会重写「本周变化」，但不会删 matrix.json 里的 week_notes。
+    # 本周说明。每周抓取会按当周变化重写 matrix.json 里的 week_notes。
     blocks = []
     for note in notes or []:
         if not isinstance(note, dict):
